@@ -1,13 +1,33 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import "../App.css";
 
-const EmployeeManagement = () => {
+const API_BASE = "http://localhost:4000/api/employees";
 
-  // starting data (later: replace this with DB fetch)
-  const [employees, setEmployees] = useState([
-    { id: 1, firstName: "John", lastName: "Doe", email: "johndoe@example.com", birthdate: "1980-08-06" },
-    { id: 2, firstName: "Jane", lastName: "Smith", email: "janesmith@example.com", birthdate: "2021-01-01" },
-  ]);
+// helpers to convert between backend shape <-> frontend shape
+const toUiEmployee = (row) => ({
+  id: row.employee_id,
+  firstName: row.first_name,
+  lastName: row.last_name,
+  email: row.email,
+  birthdate: row.birthdate ? row.birthdate.slice(0, 10) : "", // "YYYY-MM-DD"
+  salary: row.salary, // keep as string to match your inputs/table
+});
+
+const toApiPayload = (form) => ({
+  first_name: form.firstName.trim(),
+  last_name: form.lastName.trim(),
+  email: form.email.trim(),
+  birthdate: form.birthdate, // "YYYY-MM-DD"
+  salary: form.salary, // string ok; DB can cast
+});
+
+const EmployeeManagement = () => {
+  // READ: fetched employees
+  const [employees, setEmployees] = useState([]);
+
+  // status
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
 
   // form state (used for both Add + Edit)
   const [form, setForm] = useState({
@@ -15,10 +35,34 @@ const EmployeeManagement = () => {
     lastName: "",
     email: "",
     birthdate: "",
+    salary: "",
   });
 
   // track whether we are editing an existing employee
   const [editingId, setEditingId] = useState(null);
+
+  const fetchEmployees = async () => {
+    setLoading(true);
+    setError("");
+
+    try {
+      const res = await fetch(API_BASE);
+      if (!res.ok) throw new Error(`GET failed: ${res.status}`);
+
+      const data = await res.json();
+      setEmployees(Array.isArray(data) ? data.map(toUiEmployee) : []);
+    } catch (err) {
+      console.error(err);
+      setError("Could not load employees. Check backend + CORS + console.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // initial READ
+  useEffect(() => {
+    fetchEmployees();
+  }, []);
 
   // keep inputs controlled
   const handleChange = (e) => {
@@ -28,37 +72,58 @@ const EmployeeManagement = () => {
 
   // reset the form and exit edit mode
   const resetForm = () => {
-    setForm({ firstName: "", lastName: "", email: "", birthdate: "" });
+    setForm({ firstName: "", lastName: "", email: "", birthdate: "", salary: "" });
     setEditingId(null);
+    setError("");
+  };
+
+  const validate = () => {
+    if (!form.firstName || !form.lastName || !form.email || !form.birthdate || !form.salary) {
+      alert("Please fill out all fields.");
+      return false;
+    }
+    return true;
   };
 
   // CREATE or UPDATE depending on editingId
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    if (!validate()) return;
 
-    // simple validation (keep it light for now)
-    if (!form.firstName || !form.lastName || !form.email || !form.birthdate) {
-      alert("Please fill out all fields.");
-      return;
-    }
+    setError("");
 
-    if (editingId === null) {
-      // CREATE
-      const newEmployee = {
-        id: Date.now(), // fine for now; DB will replace later
-        ...form,
-      };
+    try {
+      if (editingId === null) {
+        // CREATE
+        const res = await fetch(API_BASE, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(toApiPayload(form)),
+        });
 
-      setEmployees((prev) => [...prev, newEmployee]);
+        if (!res.ok) throw new Error(`POST failed: ${res.status}`);
+
+        // simplest + safest: re-fetch list (keeps UI consistent with DB)
+        await fetchEmployees();
+        resetForm();
+        return;
+      }
+
+      // UPDATE
+      const res = await fetch(`${API_BASE}/${editingId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(toApiPayload(form)),
+      });
+
+      if (!res.ok) throw new Error(`PUT failed: ${res.status}`);
+
+      await fetchEmployees();
       resetForm();
-      return;
+    } catch (err) {
+      console.error(err);
+      setError("Save failed. Check backend route + request payload in Network tab.");
     }
-
-    // UPDATE
-    setEmployees((prev) =>
-      prev.map((emp) => (emp.id === editingId ? { ...emp, ...form } : emp))
-    );
-    resetForm();
   };
 
   // put a row into edit mode (pre-fill the form)
@@ -69,27 +134,47 @@ const EmployeeManagement = () => {
       lastName: employee.lastName,
       email: employee.email,
       birthdate: employee.birthdate,
+      salary: employee.salary,
     });
+    setError("");
   };
 
   // DELETE
-  const handleDelete = (id) => {
+  const handleDelete = async (id) => {
     const confirmed = window.confirm("Delete this employee?");
     if (!confirmed) return;
 
-    setEmployees((prev) => prev.filter((emp) => emp.id !== id));
+    setError("");
 
-    // if we delete the one we were editing, reset
-    if (editingId === id) resetForm();
+    try {
+      const res = await fetch(`${API_BASE}/${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error(`DELETE failed: ${res.status}`);
+
+      await fetchEmployees();
+
+      if (editingId === id) resetForm();
+    } catch (err) {
+      console.error(err);
+      setError("Delete failed. Check backend route + console.");
+    }
   };
 
   return (
     <main className="main-containers">
       <h1 className="page-title">Employee Management</h1>
 
+      {/* status */}
+      {loading && <p>Loading...</p>}
+      {error && <p className="error-text">{error}</p>}
+
       {/* READ: Employee List */}
       <section className="main-containers">
-        <h2>Employee List</h2>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <h2 style={{ margin: 0 }}>Employee List</h2>
+          <button type="button" className="btn btn-secondary" onClick={fetchEmployees}>
+            Refresh
+          </button>
+        </div>
 
         <div className="table-wrap">
           <table className="data-table">
@@ -99,6 +184,7 @@ const EmployeeManagement = () => {
                 <th>Last Name</th>
                 <th>Email</th>
                 <th>Birthdate</th>
+                <th>Salary</th>
                 <th className="actions-col">Actions</th>
               </tr>
             </thead>
@@ -106,7 +192,7 @@ const EmployeeManagement = () => {
             <tbody>
               {employees.length === 0 ? (
                 <tr>
-                  <td colSpan="5" className="empty-state">
+                  <td colSpan="6" className="empty-state">
                     No employees yet. Add one below.
                   </td>
                 </tr>
@@ -117,6 +203,7 @@ const EmployeeManagement = () => {
                     <td>{emp.lastName}</td>
                     <td>{emp.email}</td>
                     <td>{emp.birthdate}</td>
+                    <td>{emp.salary}</td>
                     <td>
                       <div className="actions">
                         <button
@@ -197,8 +284,21 @@ const EmployeeManagement = () => {
             />
           </div>
 
+          <div className="field">
+            <label htmlFor="salary">Salary</label>
+            <input
+              className="input"
+              type="number"
+              step="0.01"
+              id="salary"
+              name="salary"
+              value={form.salary}
+              onChange={handleChange}
+            />
+          </div>
+
           <div className="form-actions">
-            <button type="submit" className="btn btn-primary">
+            <button type="submit" className="btn btn-primary" disabled={loading}>
               {editingId === null ? "Add Employee" : "Save Changes"}
             </button>
 
